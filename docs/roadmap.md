@@ -83,7 +83,7 @@ Candidate features for future releases, identified from a codebase review
 
 Context: the Fossibot link has to stay up, so deep sleep is not available as
 an idle strategy. Numbers below are order-of-magnitude estimates from
-datasheets — nothing on this hardware has been measured. See CLAUDE.md,
+datasheets — nothing on this hardware has been measured. See the power-tuning skill (.claude/skills/power-tuning/SKILL.md),
 "Where the battery actually goes".
 
 ### Done
