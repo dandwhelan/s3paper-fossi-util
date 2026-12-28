@@ -22,7 +22,7 @@ Set via `"mode"` in `/config/settings.json` on the SD card. Changeable from Sett
 | **Target device** | Fossibot F3600 Pro power bank | GivEnergy inverter via GivTCP3 |
 | **Data direction** | Bidirectional (read + write) | Read-only (MQTT subscribe) |
 | **Deep sleep** | Yes, after inactivity | Disabled (mains-powered) |
-| **Home screen themes** | 5 themes (classic_grid, compact_status, horizontal_bars, sector, live_graph) | Energy Flow Diagram (single layout) |
+| **Home screen themes** | 5 themes (classic_grid, compact_status, horizontal_bars, sector, live_graph) | 3 themes (energy_flow, battery_focus, todays_story) |
 | **Fossibot settings** | Available (Quick Actions, Power Limits, Timers) | Not available |
 | **NTP time sync** | No (RTC only) | Yes, on WiFi connect |
 
@@ -59,7 +59,7 @@ Connects to WiFi and subscribes to GivTCP3 MQTT topics for real-time GivEnergy d
 - `GivEnergy/<SN>/Power/Flows/#` — Solar/battery/grid flow routing (solar-to-house, battery-to-grid, etc.)
 - `GivEnergy/<SN>/Energy/Today/#` — Daily kWh totals (PV, import, export, load, battery charge/discharge)
 
-**Home screen:** Energy Flow Diagram — central hub with 4 branches (Solar top, Battery left, Grid right, House bottom) connected by dashed flow lines with thickness proportional to power magnitude.
+**Home screen:** three themes, set by `display.home_theme`. The default, `energy_flow`, is a central hub with 4 branches (Solar top, Battery left, Grid right, House bottom) connected by dashed flow lines with thickness proportional to power magnitude.
 
 **Data struct:** `GivEnergy::SolarData` in `src/mqtt/givenergy_data.h`
 **MQTT client:** `src/mqtt/mqtt_client.cpp/h`
@@ -125,8 +125,9 @@ There are **no automated tests or linters**. Verification is done by building (`
 | SETTINGS_FOSSIBOT_INFO | Fan level, mains in/out, expansion packs, sub-MCU firmware, AC charge current limit |
 | SETTINGS_FOSSIBOT_PORTS | Live per-port USB wattage (regs 30, 31, 34-37) |
 
-All four are reached from row 4 of the MENU grid, which only draws in
-campervan mode. Row 4 exists because the old FOSSIBOT tile was replaced by the
+SETTINGS_FOSSIBOT and SETTINGS_FOSSIBOT_PORTS are reached from row 4 of the
+MENU grid, which only draws in campervan mode; the Timers and Info screens open
+from SETTINGS_FOSSIBOT. Row 4 exists because the old FOSSIBOT tile was replaced by the
 mode toggle, which left the Fossibot screens with no entry point at all.
 
 ## Configuration
