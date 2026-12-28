@@ -356,6 +356,7 @@ void UIManager::update() {
     break;
   case ScreenID::SETTINGS_FOSSIBOT_INFO:
     drawFossibotInfoScreen();
+    break;
   case ScreenID::SETTINGS_FOSSIBOT_PORTS:
     drawFossibotPortsScreen();
     break;
