@@ -1,401 +1,185 @@
 # UI Architecture Guide
 
-This guide documents the user interface architecture, screen navigation, touch handling, and rendering system.
+How the UI is structured: screens, navigation, touch handling and refresh logic.
+Nearly all of it lives in the `UIManager` class (`src/ui/ui_manager.cpp/h`),
+with the note file scanning and loading in `src/ui/ui_notes_browse.cpp`.
+
+Exact coordinates are deliberately left out, because they change with the
+layouts. Read the relevant `draw…()` function instead. For the details of the
+Bluetooth status strip, power button, output buttons and Live Graph refresh, see
+[`src/ui/CLAUDE.md`](../src/ui/CLAUDE.md).
 
 ## Overview
 
-The UI is managed by the `UIManager` class which handles:
-
-- Screen state and navigation
-- Touch event processing
-- Screen rendering with E-Ink optimization
-- Data display and refresh timing
-
 ```mermaid
 graph TB
-    subgraph "UIManager"
-        SM[Screen Manager]
-        TH[Touch Handler]
-        RR[Render Loop]
-        DM[Data Manager]
-    end
-    
-    BLE[BLE Client] -->|Power Data| DM
-    GT[GT911 Touch] -->|Touch Events| TH
-    TH -->|Navigation| SM
-    SM -->|Screen ID| RR
-    DM -->|Display Data| RR
-    RR -->|Draw| EPD[E-Ink Display]
+    BLE["FossibotBLE (campervan)"] -->|updatePowerBankData| UI[UIManager]
+    MQTT["GivEnergyMQTT (home)"] -->|updateSolarData| UI
+    GT[GT911 touch] -->|polled by main.cpp| T["handleTouch / setTouchState"]
+    T --> UI
+    RTC[BM8563 RTC] -->|time and date| UI
+    UI -->|M5.Display| EPD[E-ink panel]
 ```
 
-## Screen Navigation
+Only one data source is active, depending on the device mode. `main.cpp` pushes
+Fossibot data on **every** loop pass, connected or not, so the UI can show a
+dropped link instead of stale values.
 
-```mermaid
-stateDiagram-v2
-    [*] --> HOME
-    HOME --> SETTINGS: Settings button
-    SETTINGS --> HOME: Save/Cancel
-    
-    note right of HOME
-        Main dashboard with:
-        - Battery status
-        - Power bars
-        - Output toggles
-        - Clock display
-    end note
-    
-    note right of SETTINGS
-        Configuration:
-        - Date/Time adjustment
-        - Refresh rate
-    end note
-```
+## Screens
 
-### Screen IDs
+`ScreenID` in `ui_manager.h` is the source of truth.
 
-```cpp
-enum class ScreenID {
-    HOME = 0,
-    SETTINGS = 1,
-    // Future screens
-    DETAILED = 2,
-    GRAPH = 3,
-    INFO = 4
-};
-```
+| Screen | Opened from |
+|---|---|
+| `HOME` | Startup, and the home icon on most screens |
+| `SETTINGS` | Menu icon on `HOME`, or an edge swipe |
+| `READER`, `GAMES_MENU`, `CLOCK` | Menu row 1 |
+| `CALCULATOR`, `NOTES`, `HISTORY` | Menu row 2 (`HISTORY` also from the Classic Grid theme) |
+| `SETTINGS_DEVICE` | Menu row 3 |
+| `SETTINGS_FOSSIBOT`, `SETTINGS_FOSSIBOT_PORTS` | Menu row 4 (campervan only) |
+| `SETTINGS_FOSSIBOT_TIMERS`, `SETTINGS_FOSSIBOT_INFO` | `SETTINGS_FOSSIBOT` |
+| `GAME_2048`, `GAME_SUDOKU`, `GAME_MINESWEEPER` | `GAMES_MENU` |
+| `NOTES_BROWSE` | `NOTES` |
+| `SD_DIAG` | `SETTINGS_DEVICE` |
+| `WEATHER` | Nothing: declared but not implemented |
 
-## Home Screen Layout
+`SETTINGS` is the main menu, not a settings form. Date, time, sleep timeout and
+the radio toggle are on `SETTINGS_DEVICE`.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        HEADER BAR (50px)                        │
-│  "Fossibot Dashboard"                                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌─────────────────────────┐  ┌─────────────────────────────┐  │
-│  │    BATTERY PANEL        │  │    CLOCK PANEL              │  │
-│  │                         │  │                             │  │
-│  │         56%             │  │      11:30                  │  │
-│  │    ████████░░░░         │  │    Thu 9 Jan 2026           │  │
-│  │                         │  │                             │  │
-│  └─────────────────────────┘  └─────────────────────────────┘  │
-│                                                                 │
-│  ┌─────────────────────────┐  ┌─────────────────────────────┐  │
-│  │    INPUT PANEL          │  │    OUTPUT PANEL             │  │
-│  │                         │  │                             │  │
-│  │  AC: ████░░░░ 450W      │  │  Total: 128W                │  │
-│  │  DC: ██░░░░░░ 200W      │  │                             │  │
-│  │  Total: 650W            │  │  [USB] [DC] [AC]            │  │
-│  │                         │  │   ●     ●    ○   (toggles)  │  │
-│  └─────────────────────────┘  └─────────────────────────────┘  │
-│                                                                 │
-├─────────────────────────────────────────────────────────────────┤
-│ [Home] [Settings] [Clock] [Calc] [Reader] [Games]   MENU BAR   │
-└─────────────────────────────────────────────────────────────────┘
-```
+### Menu layout
 
-### Layout Constants
+| | Column 1 | Column 2 | Column 3 |
+|---|---|---|---|
+| Row 1 | READ | GAMES | CLOCK |
+| Row 2 | CALC | NOTES | HISTORY |
+| Row 3 | DEVICE | Mode toggle | Theme (cycles) |
+| Row 4 (campervan only) | FOSSIBOT | USB PORTS | |
 
-```cpp
-// Screen dimensions
-static const int SCREEN_WIDTH = 960;
-static const int SCREEN_HEIGHT = 540;
+The mode toggle saves to the SD card and needs a restart to take effect. The
+theme tile cycles through the themes for the current mode.
 
-// UI regions
-static const int HEADER_HEIGHT = 50;
-static const int MENU_BAR_HEIGHT = 50;
-static const int CONTENT_Y = HEADER_HEIGHT;
-static const int CONTENT_HEIGHT = SCREEN_HEIGHT - HEADER_HEIGHT - MENU_BAR_HEIGHT;
+### Navigation
 
-// Panel dimensions
-static const int PANEL_SPACING = 10;
-static const int LEFT_COLUMN_WIDTH = 480;
-static const int RIGHT_COLUMN_WIDTH = 460;
-```
+`navigateTo()` does more than switch screens. It also:
 
-## Touch Handling
+- forces an immediate refresh and closes the power-off confirmation
+- picks the e-ink mode: `epd_quality` for notes, reader and games, `epd_text`
+  for everything else
+- pauses BLE auto-reconnect on entry to the reader, notes and games, and resumes
+  it on exit
+- loads the current RTC time into the edit fields when opening `SETTINGS`
 
-### Event Flow
+`goBack()` returns to the previous screen only; there is no history stack.
+
+## Home screen
+
+`drawHomeScreen()` picks a layout from the device mode and configured theme.
+
+| Mode | Setting | Themes |
+|---|---|---|
+| Campervan | `display.theme` | `classic_grid` (default), `compact_status`, `horizontal_bars`, `sector`, `live_graph` |
+| Home | `display.home_theme` | `energy_flow` (default), `battery_focus`, `todays_story` |
+
+The menu icon is drawn top-right in every theme.
+
+## Touch handling
 
 ```mermaid
 sequenceDiagram
-    participant GT as GT911
     participant Main as main.cpp
+    participant GT as GT911
     participant UI as UIManager
-    participant Handler as Screen Handler
-    
-    Main->>GT: Poll touch (every 100ms)
-    GT-->>Main: Raw coordinates
-    Main->>Main: Transform coordinates
-    Main->>UI: handleTouch(x, y, event)
-    UI->>UI: Determine current screen
-    UI->>Handler: handleHomeTouch() or handleSettingsTouch()
-    Handler->>Handler: Hit test buttons
-    Handler-->>UI: Action (toggle, navigate, etc.)
-    UI->>UI: Set _needsRefresh = true
+    participant H as Screen handler
+
+    loop Every 15ms (30ms in eco mode)
+        Main->>GT: readTouchManual()
+        GT-->>Main: Landscape coordinates
+        Main->>UI: setTouchState(x, y, pressed)
+        Main->>UI: handleTouch(x, y, PRESS or RELEASE)
+    end
+    UI->>H: On a tap, call the current screen's handler
 ```
 
-### Coordinate Transformation
+- **Coordinates:** the GT911 reports portrait, so `main.cpp` converts with
+  `screen_x = raw_y` and `screen_y = 540 - raw_x`.
+- **Taps:** most screens act on `RELEASE`, when the finger moved less than 20px
+  and was down for under 800ms.
+- **Swipes on `HOME`:** left from the right edge, or up from the bottom edge,
+  opens the menu.
+- **Exceptions:** `CLOCK` handles every event itself. The three games also get
+  each `RELEASE` directly, so 2048 can detect swipes.
+- **Drawing:** `NOTES` reads the continuous state from `setTouchState()`. The
+  `DRAG` event exists in the enum, but `main.cpp` never sends it.
+- **Alarms:** while an alarm or timer is ringing, any release only silences it.
 
-The GT911 reports coordinates in portrait mode, but the display is landscape:
+### Order of checks on the home screen
 
-```cpp
-// Transform from GT911 to screen coordinates
-int screen_x = raw_y;         // Panel Y → Screen X  
-int screen_y = 540 - raw_x;   // Invert Panel X → Screen Y
+`handleHomeTouch()` stops at the first match:
 
-// Clamp to screen bounds
-screen_x = constrain(screen_x, 0, 960);
-screen_y = constrain(screen_y, 0, 540);
-```
+1. Power-off confirmation, which blocks everything else while open
+2. Menu icon
+3. In home mode, stop here: nothing else is interactive
+4. Power on/off button
+5. Bluetooth status strip
+6. Output buttons (USB, DC, AC)
+7. The theme's own handler
 
-### Touch Events
+The order matters because some of these areas overlap. Shared buttons record
+their bounds when drawn, so hit testing always matches what is on screen.
 
-```cpp
-enum class TouchEvent {
-    PRESS,    // Finger down
-    RELEASE,  // Finger up (triggers action)
-    DRAG      // Finger moving
-};
-```
+Never start a BLE connection from a touch handler, because it can block for
+seconds. Queue the work and let the main loop run it.
 
-Actions are triggered on `RELEASE` to allow for visual feedback and prevent accidental taps.
+## Refresh management
 
-### Hit Testing
+Set `_needsRefresh` to request a redraw. `UIManager::update()` then draws the
+current screen and flushes it once with `M5.Display.display()`. Redraws are
+limited by `_refreshRateSeconds` (default 1). To skip that limit after a user
+action, call `forceRefresh()`, which also sets `_lastRefresh` to 0.
 
-```cpp
-bool isHit(int x, int y, int bx, int by, int bw, int bh) {
-    return (x >= bx && x <= bx + bw && y >= by && y <= by + bh);
-}
+| Trigger | When it redraws |
+|---|---|
+| Fossibot data | Output state, error state or link state changed, or battery/power moved past the `eink` thresholds |
+| Clock minute | Only on themes that show a clock, checked with the thresholds above |
+| BLE link state | Immediately on `HOME` |
+| Home screen timer | Checked every 60 seconds, skipped if nothing visible changed |
+| Solar data | At most every 30 seconds |
+| USB ports screen | On every data update |
+| Fossibot timers screen | Every 15 seconds while a scheduled charge is counting down |
+| Clock screen | Every second while a timer or pomodoro runs |
 
-// Example: Settings button hit test
-if (isHit(touchX, touchY, 160, 490, 160, 50)) {
-    navigateTo(ScreenID::SETTINGS);
-}
-```
+The main loop skips `UIManager::update()` while BLE is connecting, because panel
+refreshes and BLE compete for DMA.
 
-## Toggle Buttons
+## Time
 
-### Layout
+The clock comes from the BM8563 RTC through the direct driver in
+`src/hardware/rtc.h`; M5Unified's RTC driver is not used. `main.cpp` sets the
+system time from it at startup and saves a fallback copy to the SD card every 60
+minutes, in case the RTC loses its time. See
+[Known Issues](known-issues.md#1-rtc-accessibility-solved) for the background.
 
-```
-┌─────────────────────────────────────────────┐
-│          OUTPUT PANEL                       │
-│                                             │
-│     USB         DC          AC              │
-│    ┌───┐      ┌───┐       ┌───┐            │
-│    │ ● │      │ ● │       │ ○ │            │
-│    └───┘      └───┘       └───┘            │
-│   (active)   (active)   (inactive)         │
-│                                             │
-│   Hit zone includes text + indicator box    │
-└─────────────────────────────────────────────┘
-```
+## Shared drawing helpers
 
-### Touch Zone Definition
+| Helper | Purpose |
+|---|---|
+| `drawButton()` | Standard button, with a `selected` style |
+| `drawProgressBar()` | Bar from 0.0 to 1.0 |
+| `drawToggle()` | Label with a filled or empty indicator box |
+| `drawOutputToggle()` | USB/DC/AC button that records its own bounds |
+| `drawHomeButton()`, `drawMenuButton()` | Top-right icon |
 
-```cpp
-// Toggle button dimensions
-int toggleX = panelX + 20;
-int toggleY = panelY + 80;
-int toggleW = 140;  // Width per toggle
-int toggleH = 110;  // Height (text + indicator + margin)
-int toggleSpacing = (panelWidth - 40) / 3;
+## Adding a screen
 
-// Hit zones
-if (isHit(touchX, touchY, toggleX, toggleY, toggleW, toggleH)) {
-    _bleClient->toggleUSB();
-}
-```
-
-## Settings Screen
-
-### Layout
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        SETTINGS                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Date:   [-] 2026 [+]   [-] 01 [+]   [-] 09 [+]               │
-│                                                                 │
-│   Time:   [-] 11 [+]  :  [-] 30 [+]                            │
-│                                                                 │
-│   Refresh Rate:   [-5]  30 seconds  [+5]                       │
-│                                                                 │
-│                                                                 │
-│            [    SAVE    ]     [   CANCEL   ]                   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Value Adjustment
-
-```cpp
-// Example: Year increment
-if (isHit(touchX, touchY, 280, 120, 70, 60)) {
-    _editYear++;
-    if (_editYear > 2099) _editYear = 2020;
-}
-
-// Refresh rate adjustment
-if (isHit(touchX, touchY, 200, 320, 80, 60)) {
-    _refreshRateSeconds -= 5;
-    if (_refreshRateSeconds < 5) _refreshRateSeconds = 5;  // Min 5s
-}
-if (isHit(touchX, touchY, 420, 320, 80, 60)) {
-    _refreshRateSeconds += 5;
-    if (_refreshRateSeconds > 300) _refreshRateSeconds = 300;  // Max 5min
-}
-```
-
-## Refresh Management
-
-### E-Ink Optimization
-
-E-Ink displays are slow to refresh, so updates are rate-limited:
-
-```cpp
-void UIManager::update() {
-    if (!_needsRefresh) return;
-    
-    unsigned long now = millis();
-    
-    // Rate limit refreshes (except first refresh)
-    if (_lastRefresh != 0 && now - _lastRefresh < (_refreshRateSeconds * 1000)) {
-        return;
-    }
-    
-    // Draw current screen
-    switch (_currentScreen) {
-        case ScreenID::HOME: drawHomeScreen(); break;
-        case ScreenID::SETTINGS: drawSettingsScreen(); break;
-    }
-    
-    // Force E-Ink update
-    M5.Display.display();
-    
-    _lastRefresh = now;
-    _needsRefresh = false;
-}
-```
-
-### Forcing Immediate Refresh
-
-For user actions (button presses), bypass the rate limiter:
-
-```cpp
-// In touch handler
-_needsRefresh = true;
-_lastRefresh = 0;  // Force immediate refresh
-```
-
-## Software Time System
-
-Since the RTC is inaccessible (see [Known Issues](known-issues.md)), time is tracked in software:
-
-```cpp
-// Base time (set in Settings)
-int _baseYear = 2026;
-int _baseMonth = 1;
-int _baseDay = 9;
-int _baseHour = 11;
-int _baseMinute = 0;
-int _baseSecond = 0;
-unsigned long _timeSetMillis = 0;  // When time was set
-
-// Calculate current time
-unsigned long elapsed = millis() - _timeSetMillis;
-unsigned long elapsedSeconds = elapsed / 1000;
-
-int currentSecond = _baseSecond + elapsedSeconds;
-int currentMinute = _baseMinute + (currentSecond / 60);
-int currentHour = _baseHour + (currentMinute / 60);
-// ... handle day/month/year overflow
-```
-
-## Drawing Functions
-
-### Progress Bar
-
-```cpp
-void drawProgressBar(int x, int y, int w, int h, float percent, bool thick) {
-    // Border
-    M5.Display.drawRect(x, y, w, h, COLOR_BLACK);
-    
-    // Fill
-    int fillWidth = (int)(w * percent);
-    M5.Display.fillRect(x + 2, y + 2, fillWidth - 4, h - 4, COLOR_DARK_GRAY);
-}
-```
-
-### Toggle Indicator
-
-```cpp
-void drawToggle(int x, int y, const char* label, bool active) {
-    // Label
-    M5.Display.setTextSize(3);
-    M5.Display.setCursor(x, y);
-    M5.Display.print(label);
-    
-    // Indicator box
-    int boxY = y + 40;
-    M5.Display.drawRect(x, boxY, 30, 30, COLOR_BLACK);
-    
-    // Fill if active
-    if (active) {
-        M5.Display.fillRect(x + 4, boxY + 4, 22, 22, COLOR_BLACK);
-    }
-}
-```
-
-## Class Diagram
-
-```mermaid
-classDiagram
-    class UIManager {
-        -ScreenID _currentScreen
-        -FossibotBLE* _bleClient
-        -PowerBankData _powerData
-        -bool _needsRefresh
-        -unsigned long _lastRefresh
-        +init()
-        +update()
-        +handleTouch(x, y, event)
-        +updatePowerBankData(data)
-        -drawHomeScreen()
-        -drawSettingsScreen()
-        -handleHomeTouch(x, y, event)
-        -handleSettingsTouch(x, y)
-    }
-    
-    class FossibotBLE {
-        -bool _connected
-        -PowerBankData _data
-        +init()
-        +update()
-        +toggleUSB()
-        +toggleDC()
-        +toggleAC()
-        +getData() PowerBankData
-    }
-    
-    class PowerBankData {
-        +float batteryPercent
-        +float inputPower
-        +float outputPower
-        +bool usbActive
-        +bool dcActive
-        +bool acActive
-    }
-    
-    UIManager --> FossibotBLE
-    UIManager --> PowerBankData
-    FossibotBLE --> PowerBankData
-```
+1. Add an entry to `ScreenID`.
+2. Write its draw and touch functions.
+3. Add a `case` to the switch in `UIManager::update()`, ending in `break`.
+4. Route its taps in `UIManager::handleTouch()`.
+5. Add a way to reach it, usually a tile in `drawSettingsScreen()` with a
+   matching hit test in `handleSettingsTouch()`.
 
 ## See Also
 
 - [Hardware Guide](hardware-guide.md) - Touch controller details
-- [BLE Protocol](ble-protocol.md) - Data source for display
-- [Known Issues](known-issues.md) - Limitations and workarounds
+- [BLE Protocol](ble-protocol.md) - Data source for the campervan dashboard
+- [Known Issues](known-issues.md) - Hardware quirks and workarounds
